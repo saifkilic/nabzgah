@@ -1,0 +1,104 @@
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_PASSWORD: pass
+      POSTGRES_DB: pulsegrid
+    ports: ['5432:5432']
+    volumes:
+      - ./db:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d pulsegrid']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7
+    ports: ['6379:6379']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redpanda:
+    image: redpandadata/redpanda:latest
+    command: >
+      redpanda start --smp 1 --memory 512M --overprovisioned --node-id 0 --check=false
+      --kafka-addr PLAINTEXT://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092
+      --advertise-kafka-addr PLAINTEXT://redpanda:29092,EXTERNAL://localhost:9092
+    ports: ['9092:9092']
+
+  server:
+    build: ./server
+    environment:
+      HOST: 0.0.0.0
+      PORT: 4000
+      DATABASE_URL: postgres://app_user:apppass@db:5432/pulsegrid
+      REDIS_URL: redis://redis:6379
+      KAFKA_BROKERS: redpanda:29092
+      EVENT_LOG: ${EVENT_LOG:-kafka}
+      REDIS_FALLBACK: ${REDIS_FALLBACK:-1}
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+      INGEST_API_KEY: ${INGEST_API_KEY:-pulsegrid-device-key}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-}
+      GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+      SIM_CONTROL_URL: http://simulator:4001
+    ports: ['4000:4000']
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      redpanda:
+        condition: service_started
+
+  simulator:
+    image: node:20-alpine
+    working_dir: /app
+    volumes:
+      - ./simulator:/app
+      - /app/node_modules
+    command: sh -c "npm install --omit=dev && node sim.js"
+    environment:
+      API_URL: http://server:4000
+      HOST: 0.0.0.0
+      INGEST_API_KEY: ${INGEST_API_KEY:-pulsegrid-device-key}
+      CONTROL_PORT: 4001
+      N_DEVICES: ${N_DEVICES:-100}
+      SIM_RATE_HZ: ${SIM_RATE_HZ:-1}
+    ports: ['4001:4001']
+    depends_on: [server]
+
+  client:
+    image: node:20-alpine
+    working_dir: /app
+    volumes:
+      - ./client:/app
+      - /app/node_modules
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0 --port 5173"
+    environment:
+      API_PROXY: http://server:4000
+    ports: ['5173:5173']
+    depends_on: [server]
+
+  shard0:
+    image: postgis/postgis:16-3.4
+    profiles: ['shards']
+    environment:
+      POSTGRES_PASSWORD: pass
+      POSTGRES_DB: pulsegrid
+    ports: ['5433:5432']
+
+  shard1:
+    image: postgis/postgis:16-3.4
+    profiles: ['shards']
+    environment:
+      POSTGRES_PASSWORD: pass
+      POSTGRES_DB: pulsegrid
+    ports: ['5434:5432']
